@@ -18,11 +18,9 @@ Related issues: [#82668](https://go.dev/issue/82668), [#12127](https://go.dev/is
 
 ## Abstract
 
-We propose adding two new built-in numeric types to Go:
-`decimal64` and `decimal128`,
-following IEEE 754-2019 decimal floating-point arithmetic,
-in software on most targets
-and in hardware on the IBM targets Go already supports
+We propose adding support IEEE 754-2019 decimal floating-point arithmetic,
+with software implementations on most targets
+and through hardware instructions on the IBM targets Go already supports
 ([design decision 10](#design-decisions)).
 
 These types use the same operator syntax as `float32` and `float64`:
@@ -30,7 +28,7 @@ they support arithmetic operators (`+`, `-`, `*`, `/`),
 comparison operators (`==`, `!=`, `<`, `<=`, `>`, `>=`),
 and participate in Go's existing constant and type system.
 No new syntax or operator is introduced.
-The constant system does change:
+The compile-time constant system does change:
 real numeric constants gain an optional *quantum* attribute
 (the exponent that distinguishes `1.50` from `1.5`),
 used in decimal conversion and typed decimal constant arithmetic.
@@ -43,7 +41,13 @@ and anywhere else quantities are stipulated in decimal:
 prices, rates, taxes, tariffs and regulated limits.
 There, base-10 arithmetic is essential for correctness,
 and a library decimal type, excluded from Go's operators,
-constants and equality, is inadequate for the code that handles them.
+constants and equality, is inadequate for the code that handles them. 
+
+Engineering is a secondary market for decimal floating point. 
+Standard practice is to preserve trailing zeros to the right 
+of the decimal point when they indicate how precisely a measurement 
+was reported. On drawings that assign tolerances by decimal place, 
+those zeros also indicate which dimensional tolerance applies.
 
 Both this document and the accompanying implementation
 were largely produced with the assistance of agentic AI,
@@ -53,13 +57,18 @@ and it can be run in the [playground](https://marcelocantos.github.io/go-decimal
 It exists to run the playground and to make questions about the design
 concrete. It is not currently offered as the proposed implementation
 and shouldn't be evaluated as one.
-Its arithmetic is one kernel, `internal/bid`,
-checked against an exact reference model,
-a conformance suite written without reference to the kernel, and published test vectors.
+The software implementation is one kernel, `internal/dfp`**<issue 62>**,
+checked against an exact reference model **<if desired, we can compare with mulitple reference models, including IBM hardware>**,
+a conformance suite written without reference to the kernel, 
+and 4 published independent sets of test vectors.
 GDB shows decimal values through a printer in Go's GDB support script;
 Delve has no decimal support yet. Default formatting and wire formats
-are implemented, with the exceptions described below, including
-text that does not retain NaN payloads, as for floats.
+are implemented per IEEE 754-2019, with the exceptions described below. 
+**<I think that the treatment of NaN text printing/parsing should be listed
+with the other exceptions: including
+text that does not retain NaN payloads, as for `float32` and `float64` in Go.>**
+
+**<I would drop all of this:
 An independent audit on 2026-10-27
 ([docs/audits/deep-dive-2026-10-27.md](docs/audits/deep-dive-2026-10-27.md))
 found the first implementation's arithmetic kernel wrong on ordinary inputs,
@@ -68,7 +77,7 @@ and the design decisions recorded in
 The kernel was then rewritten and reviewed
 ([docs/audits/kernel-review-2026-10-31.md](docs/audits/kernel-review-2026-10-31.md)).
 [Implementation status](#implementation-status) summarises what is verified
-and what is still wrong or missing.
+and what is still wrong or missing.>**
 
 **Try it now:** A [live playground](https://marcelocantos.github.io/go-decimal-proposal/)
 compiles and runs `decimal64` and `decimal128` programs in your browser.
@@ -124,9 +133,10 @@ Per the [Go 2 language change template](https://github.com/golang/proposal/blob/
   Assembly (Z-80, x86, ARM), Erlang, HTML.
 
 - **Would this change make Go easier or harder to learn, and why?**
-  Marginally harder: two new predeclared type names,
+  Marginally harder: one or more new predeclared type names,
   and the quantum, which is what decimal users already know
   as trailing zeros (`1.50` is not written `1.5`).
+  **<is this harder? people write money that way all the time>**
   Developers who don't need decimal types can ignore them,
   just as most Go programmers never use `complex64` or `complex128`.
   Developers who do will find the types immediately familiar:
@@ -201,19 +211,20 @@ Per the [Go 2 language change template](https://github.com/golang/proposal/blob/
     is affected:
     a program that imports `fmt` links 63,456 bytes of `internal/bid`
     (darwin/arm64, with the experiment on or off), 40,000 of them the
-    table of four-digit strings that formatting uses.
+    table of four-digit strings that formatting uses <issue 63>.
     For programs that do, see [Performance](#performance):
+    **<update all of these times ... or make reference to a web page> 
     through the operators, two 34-digit `decimal128` values add in about
     7 ns and multiply in about 9, the kernel adds two `decimal64` values in
     about 5 ns and multiplies them in about 4, against about 1 ns for
     `float64` in the same benchmark loop, and `+`, `-`, `*` and the
     comparisons on word-sized operands take under 1.2 ns.
-    No exported function of the kernel allocates (`TestAllocs`).
+    No exported function of the kernel allocates (`TestAllocs`).>**
   - **Execution:** The arithmetic kernel has been rewritten and validated
-    against an exact oracle and conformance vectors,
+    against an exact oracle and 4 sets of recognized conformance vectors,
     and upstream `master` has been merged into the branch.
     The design decisions are implemented, apart from Delve support and
-    the `s390x` hardware backend, so the branch can be split into
+    the `s390x` hardware backend **<work-in-progress>**, so the branch can be split into
     reviewable CLs.
     See [Implementation status](#implementation-status)
     and the [roadmap](ROADMAP.md).
@@ -226,6 +237,8 @@ Per the [Go 2 language change template](https://github.com/golang/proposal/blob/
 
   The tests include an exact `math/big` oracle
   and 4,723 conformance vectors, most written without reference to the kernel.
+  **<I think the true oracles are: Intel libbid, Cowlishaw libdecnumber,
+  Python libmpdec, Java BigDecimal (for finite values), and IBM hardware>**
   Parts of the design are not implemented yet.
   A [live playground](https://marcelocantos.github.io/go-decimal-proposal/)
   runs the fork in the browser.
@@ -242,7 +255,9 @@ Per the [Go 2 language change template](https://github.com/golang/proposal/blob/
   decimal rounding, and export data carries the quantum across packages.
 
 - **Is the goal of this change a performance improvement?**
-  No. The goal is correctness for base-10 arithmetic.
+  No. The goal is correctness for base-10 arithmetic, enabling Go
+  to more easily be used for financial software involving currency
+  and interest calculations. 
   See [Performance](#performance) for benchmark data.
 
 - **Does this affect error handling?**
@@ -264,9 +279,14 @@ Per the [Go 2 language change template](https://github.com/golang/proposal/blob/
 
 ### The problem
 
-Binary floating-point types cannot exactly represent
-many common decimal fractions.
-The value `0.1` in `float64` is actually
+A fraction has a terminating binary expansion if and only if
+its denominator in lowest terms is a power of two. Consequently,
+almost all finite decimal fractions have repeating binary expansions
+and cannot be represented exactly in binary floating point. 
+For example, of the 10,000 four-place decimals from 
+0.0000 through 0.9999, only 16 (0.16%) are exactly representable.
+
+The `float64/binary64` value closes to 0.1 decimal is actually
 `0.1000000000000000055511151231257827021181583404541015625`.
 This leads to well-documented problems in financial software:
 
@@ -313,6 +333,10 @@ applied to it are the next. These communities need it routinely:
   define their rounding rules on decimal digits,
   and `1.50` and `1.5` claim different precision.
 
+- **Engineering.**
+  Measurements on mechanical drawings retain trailing zeros
+  to specify tolerances. 
+
 - **Data interchange.**
   [Apache Arrow](https://arrow.apache.org/docs/format/Columnar.html#decimal) defines `Decimal128` and `Decimal256`.
   [BSON](https://bsonspec.org/spec.html) (MongoDB) has a `decimal128` type.
@@ -332,6 +356,9 @@ These numbers understate the demand.
 Many Go developers avoid decimal libraries entirely
 and store money as `int64` cents,
 a workaround that is pervasive in blog posts, forum answers and guides.
+**<This practice is really fixed-point decimal ... fix the decimal
+point at *quantum* -2. Decimal floating-point simply stores the
+quantum exponent along with the integer significand.>**
 Libraries such as [`Rhymond/go-money`](https://github.com/Rhymond/go-money)
 and [`robaho/fixed`](https://github.com/robaho/fixed)
 exist to formalize that pattern,
@@ -434,6 +461,9 @@ and store money as `int64` cents.
 Cents can be perfectly correct, and they go wrong easily.
 A forgotten multiply or divide by 100 compiles, runs
 and returns a plausible number.
+**<fixed-point like cents works fine for static values, like a SQL column.
+However, performing calculations in fixed-point for anything beyond
+trivial equations is extremely difficult.>**
 Nothing fails, so the error surfaces only when someone spots the wrong amount.
 It's a recurring class of bug: code that assumed every currency
 has two decimal places
@@ -444,6 +474,8 @@ A calculation that carries amounts to eight decimal places
 and rates in parts per million overflows a balance-times-rate product
 at a balance of about $1.8 million,
 and Go's integer overflow wraps silently.
+**<give currency exchange example>**
+**<give bitcoin example satoshi and millisatoshi>**
 
 When the correct path is ugly, people route around it.
 The job of a decimal type is to drive engineers into the pit of success
@@ -470,13 +502,15 @@ it has far more users,
 and the bugs it prevents are in their money.
 
 Other languages have made the same call.
-C# put `decimal` in the language in 2002,
-and it is among its least controversial features.
+C# has included a built-in decimal type since its first
+release in 2002, predating the IEEE 754-2008 decimal floating
+poing specification. 
+**<FYI ... In Nov 2026 .NET 11 added standard-LIBRARY support for the IEEE 754-2019 decimal32/64/128 formats.>**
 C23 added `_Decimal64` and `_Decimal128` as built-in types
 rather than as a library,
 in a language with no shortage of libraries.
 COBOL has had native decimal arithmetic since 1959,
-and it is one reason COBOL still runs the systems
+and it is one reason **<arguably the primary reason>** COBOL still runs the systems
 that Go is now asked to replace.
 
 #### What adoption needs
@@ -562,7 +596,7 @@ rather than against it:
   fixed-size IEEE 754 decimal128.
 - [`migueldecimal128/decimal128-go`](https://github.com/migueldecimal128/decimal128-go),
   fixed-size IEEE 754 decimal128, verified against decTest,
-  IBM Haifa's FPgen and Intel's test vectors.
+  IBM Haifa's FPgen, Cairo University, and Intel's test vectors.
 - [#82668](https://go.dev/issue/82668),
   a proposed `math/decimal` with value semantics and a fast path.
   It is the strongest form of the library answer.
@@ -614,30 +648,42 @@ Python's approach works well for Python
 but is not available to Go,
 which has no operator overloading.
 
-**SQL** defines `DECIMAL`/`NUMERIC` as built-in types
-with configurable precision and scale.
+**SQL** makes a distinction between *exact* and *approximate*
+numerics. `DECIMAL` and `NUMERIC` define an exact numeric
+column with configurable precision and scale.
 Every major database engine implements these natively.
 Go programs that work with SQL databases
 round-trip decimal values through strings or a library type;
 built-in decimal types allow direct scanning.
 
-**COBOL** has packed decimal as a core data type,
-reflecting its origin in business computing.
+**COBOL**, COmmon Business Oriented Language, supported fixed-point
+decimal from its original 1960 specification. 
+IBM’s System/360 architecture defined instructions for packed-decimal
+arithmetic, and today’s IBM Z architecture retains them.
 COBOL remains dominant in financial systems
-in part because decimal arithmetic is first-class.
+in large part because decimal arithmetic was
+baked-in to the language. 
+
 
 ### IEEE 754-2019 encodings
 
-IEEE 754-2019 defines two encodings for decimal floating-point:
+IEEE 754-2019 specifies two *interchange formats* an implementation
+must support for decimal interchange, while leaving its internal
+storage layout to the implementation (§§3.1.2, 5.5.2).
+
+The interchange formats are:
 
 - **DPD** (Densely Packed Decimal): packs three decimal digits
-  into 10 bits. IBM's decimal hardware operates on it.
-- **BID** (Binary Integer Decimal): stores the coefficient
+  into 10 bits. Proposed by IBM. IBM's decimal hardware operates on it.
+- **BID** (Binary Integer Decimal): Supported by Intel, who argued
+  that a binary integer was more compatible with processors that
+  worked in base-2. stores the coefficient
   as a binary integer, which ordinary integer instructions
-  manipulate directly. Software implementations favour it.
+  manipulate directly. Software implementations tend to favour it over DPD.
 
 Both encode the same values, signs and quanta.
-The in-memory form is not part of the language, and no function exposes it:
+
+The in-memory encoding is not part of the language, and no function exposes it:
 each target uses the encoding its arithmetic works on,
 laid out or XORed so that all bits clear means zero
 (see [Design decisions](#design-decisions) items 9 and 10).
